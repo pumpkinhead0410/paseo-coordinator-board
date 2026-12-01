@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { decisionCount } from "../shared/decision-count";
 import type { PullRequestItem } from "../shared/prs";
-import { projectCards, projectFilterNames } from "../client/model";
+import { projectCards, projectFilterNames, historicalProjectLabel, sessionReviewKey, sessionProgressLane, sessionReviewTarget } from "../client/model";
 import type { Note, SessionRow } from "../shared/contract";
 
 test("the digest and projects share one classification; new work takes priority over past completion", () => {
@@ -55,4 +55,21 @@ test("project filters distinguish same-name checkouts and keep unrelated names s
     {id:"fifth",title:"Shared",path:"/work/shared"},
   ]);
   expect([...labels.values()]).toEqual(["Example · first/Example","Example · second/Example","Other","Shared · fourth","Shared · fifth"]);
+});
+
+test("a history-only project is distinguishable without a raw project ID as its title", () => {
+  expect(historicalProjectLabel("prj_1234567890abcdef", (ko) => ko)).toBe("이전 프로젝트 · 90abcdef");
+});
+
+test("review acknowledgement applies only to the same host and current review evidence", () => {
+  const session: SessionRow = {
+    id: "session", title: "Result", projectId: "project", projectTitle: "Project", workspaceTitle: "Workspace",
+    model: null, lane: "review", detail: "Result to review", activityAt: "2026-11-30T00:00:00Z",
+  };
+  const card = { session, note: undefined, lane: "review" } as const;
+  const confirmed = { [sessionReviewTarget("host", card)]: sessionReviewKey(card) };
+  expect(sessionProgressLane("host", card, confirmed)).toBe("idle");
+  expect(sessionProgressLane("other-host", card, confirmed)).toBe("review");
+  expect(sessionProgressLane("host", { ...card, session: { ...session, evidenceId: "new-evidence" } }, confirmed)).toBe("review");
+  expect(sessionProgressLane("host", { ...card, lane: "human" }, confirmed)).toBe("human");
 });

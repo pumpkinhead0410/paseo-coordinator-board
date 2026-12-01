@@ -6,21 +6,16 @@ import { columnWidth, COLUMN_GAP } from "./lane-width";
 import type { PullRequestItem } from "../shared/prs";
 import type { TrackedDecision } from "../shared/tracked-decisions";
 import { factStatus, laneLabel, noteLabel, sessionDetail, type Card, type Lane } from "./model";
-import type { ReplyEntry } from "../shared/reply-history";
-import type { HistoryLinks } from "./history-sessions";
 import { TrackedSessionChips, type TrackedSessionLinks } from "./tracked-session-chips";
 import { plainDecisionTitle } from "./decision-summary";
 import { HistoryMarkdown } from "./history-markdown";
-import { ReplyCard } from "./reply-history";
-type ColumnKind = Lane | "history";
-type Actions = { sessionHostLabel?: string; onOpen?: (id:string) => void; onEdit:(id:string) => void };
+type Actions = { sessionHostLabel?: string; onOpen?: (id:string) => void; onEdit:(id:string) => void; onAcknowledge?: (card: Card) => Promise<void>; acknowledgementDisabled?: boolean };
 
-function accent(lane: ColumnKind, theme: Theme) {
+function accent(lane: Lane, theme: Theme) {
   const c = theme.colors;
   if (lane === "human") return c.statusDanger;
   if (lane === "review") return c.statusWarning;
   if (lane === "running") return "#3b82f6";
-  if (lane === "history") return "#a855f7";
   if (lane === "done") return c.statusSuccess;
   return c.foregroundMuted;
 }
@@ -32,7 +27,7 @@ function withAlpha(color: string, alpha: number, fallback: string): string {
   return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
 }
 
-function CardView({ card, theme, onOpen, onEdit, sessionHostLabel }: { card: Card; theme: Theme } & Actions) {
+function CardView({ card, theme, onOpen, onEdit, sessionHostLabel, onAcknowledge, acknowledgementDisabled }: { card: Card; theme: Theme } & Actions) {
   const [expanded, setExpanded] = useState(false);
   const { t } = useBoardLanguage();
   const { session, note } = card;
@@ -47,6 +42,7 @@ function CardView({ card, theme, onOpen, onEdit, sessionHostLabel }: { card: Car
     ? [session.agentNoteSuperseded && note.origin === "agent" ? t("이전 세션 보고", "Previous session report")
       : note.origin === "agent" ? t("세션 보고", "Session report") : null, noteLabel(note.kind, t)].filter(Boolean).join(" · ")
     : null;
+  const review = card.lane === "review";
   return (
     <View style={{ padding: 10, borderRadius: 8, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface0, gap: 6 }}>
       <Pressable accessibilityRole="button" accessibilityState={{ expanded }}
@@ -56,7 +52,7 @@ function CardView({ card, theme, onOpen, onEdit, sessionHostLabel }: { card: Car
           <Text style={{ color: c.foreground, fontSize: 14, fontWeight: "500", flex: 1 }}>{session.title}</Text>
           <Text accessible={false} style={{ color: c.foregroundMuted }}>{expanded ? "▴" : "▾"}</Text>
         </View>
-        <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 12 }}>
+        <Text numberOfLines={review ? undefined : 1} style={{ color: c.foregroundMuted, fontSize: 12 }}>
           {card.lane === "human" ? t("내 답을 기다리는 중", "Waiting for my decision")
             : session.detail ? sessionDetail(session.detail, t) : laneLabel(card.lane, t)}
         </Text>
@@ -64,7 +60,13 @@ function CardView({ card, theme, onOpen, onEdit, sessionHostLabel }: { card: Car
           {t("실행 호스트", "Host")} · {sessionHostLabel}
         </Text>}
       </Pressable>
-      {onOpen && <SessionChip theme={theme} label={t("세션", "Session")} accessibilityLabel={t(`세션 열기 · ${session.title}`, `Open session · ${session.title}`)} onPress={() => onOpen(session.id)} />}
+      {review && !expanded && !session.agentNoteSuperseded && noteTitle && note?.text && <HistoryMarkdown theme={theme} source={note.text} />}
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+        {onOpen && <SessionChip theme={theme} label={review ? t("세션에서 확인", "Review in session") : t("세션", "Session")}
+          accessibilityLabel={t(`세션 열기 · ${session.title}`, `Open session · ${session.title}`)} onPress={() => onOpen(session.id)} />}
+        {review && onAcknowledge && <Button theme={theme} label={t("확인했어요", "Mark as reviewed")}
+          disabled={acknowledgementDisabled} onPress={() => void onAcknowledge(card)} />}
+      </View>
       {fact && <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>
         {fact.current ? "" : t("이전 · ", "Previous · ")}{factStatus(fact, t)}
       </Text>}
@@ -104,7 +106,7 @@ function RecordPreview({item,theme,render,links}: {item:TrackedDecision;theme:Th
   </View>;
 }
 
-function Column({lane,entries,theme}: {lane:ColumnKind;entries:Entry[];theme:Theme}) {
+function Column({lane,entries,theme}: {lane:Lane;entries:Entry[];theme:Theme}) {
   const {t} = useBoardLanguage();
   const [limit,setLimit] = useState(4);
   const c=theme.colors;
@@ -112,7 +114,7 @@ function Column({lane,entries,theme}: {lane:ColumnKind;entries:Entry[];theme:The
   return <View style={{padding:8,borderRadius:8,backgroundColor:c.surface1,borderColor:c.border,borderWidth:1,gap:7}}>
     <View style={{flexDirection:"row",alignItems:"center",gap:8,paddingHorizontal:8,paddingVertical:6,borderRadius:6,backgroundColor:withAlpha(color,0.14,c.surface2)}}>
       <View style={{width:10,height:10,borderRadius:5,backgroundColor:color}} />
-      <Text accessibilityRole="header" style={{color:c.foreground,flex:1,fontWeight:"500"}}>{lane === "history" ? t("결정 후속","Decision follow-up") : laneLabel(lane,t)}</Text>
+      <Text accessibilityRole="header" style={{color:c.foreground,flex:1,fontWeight:"500"}}>{laneLabel(lane,t)}</Text>
       <Text style={{color:c.foregroundMuted}}>{entries.length}</Text>
     </View>
     {entries.slice(0,limit).map(entry=><View key={entry.key}>{entry.content}</View>)}
@@ -120,14 +122,14 @@ function Column({lane,entries,theme}: {lane:ColumnKind;entries:Entry[];theme:The
   </View>;
 }
 
-type Props = Actions & {projectId:string; title:string; history?:ReplyEntry[]; historyLinks:HistoryLinks; openRemote?:(host:string,id:string)=>void; decisions:number; cards:Card[]; records:TrackedDecision[]; requests:PullRequestItem[];
+type Props = Actions & {projectId:string; title:string; decisions:number; cards:Card[]; records:TrackedDecision[]; requests:PullRequestItem[];
   renderRecord:(item:TrackedDecision)=>ReactNode; theme:Theme; compact:boolean; recordLinks:(item:TrackedDecision)=>TrackedSessionLinks; renderPull:(pr:PullRequestItem,projectId:string)=>ReactNode};
-const order:ColumnKind[] = ["running","review","human","history","idle","done","unknown"];
+const order:Lane[] = ["running","review","human","done","unknown"];
 
-export function Project({projectId,title,decisions,cards,records,history=[],historyLinks,openRemote,requests,renderRecord,theme,compact,recordLinks,renderPull,...actions}:Props) {
+export function Project({projectId,title,decisions,cards,records,requests,renderRecord,theme,compact,recordLinks,renderPull,...actions}:Props) {
   const {t} = useBoardLanguage();
   const [width,setWidth] = useState(0);
-  const groups:Record<ColumnKind,Entry[]> = {history: history.map(entry=>({key:entry.key,content:<ReplyCard links={historyLinks} openRemote={openRemote} entry={entry} theme={theme} open={actions.onOpen} />})),running:[],review:[],human:[],idle:[],done:[],unknown:[]};
+  const groups:Record<Lane,Entry[]> = {running:[],review:[],human:[],idle:[],done:[],unknown:[]};
   for(const item of records) {
     const since = Date.parse(item.since ?? "");
     const answered = item.replyHistory.some(reply => Date.parse(reply.at ?? "") >= since);

@@ -95,3 +95,20 @@ export function projectCards(snapshot: Snapshot) {
   }
   return { human, projects: [...projects.values()].sort((a, b) => a.title.localeCompare(b.title)) };
 }
+
+export function historicalProjectLabel(id: string, t: Translate) {
+  return t("이전 프로젝트", "Past project") + " · " + id.replace(/^prj_/, "").slice(-8);
+}
+
+export function sessionReviewTarget(hostId: string, { session }: Card) {
+  return JSON.stringify([hostId, session.id]);
+}
+
+export function sessionReviewKey({ session, note }: Card) {
+  return JSON.stringify([session.activityAt, session.evidenceId, session.status, session.detail, note?.revision]);
+}
+
+export function sessionProgressLane(hostId: string, card: Card, acknowledged: Record<string, string>): Lane {
+  return card.lane === "review" && acknowledged[sessionReviewTarget(hostId, card)] === sessionReviewKey(card)
+    ? "idle" : card.lane;
+}
