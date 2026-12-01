@@ -1,3 +1,5 @@
+import { defineSettings } from "@getpaseo/plugin";
+import { z } from "zod";
 import type { BoardReadiness } from "../shared/readiness";
 import { matchesProject, historySessionLinks, type HistoryLinks } from "./history-sessions";
 import { ReplyHistory } from "./reply-history";
@@ -14,7 +16,7 @@ import { latestMergeNotification } from "./merge-notification";
 import { decisionSummary } from "./decision-summary";
 import { matchesWorkspace } from "../shared/workspace-pull";
 import type { PullRequestItem } from "../shared/prs";
-import { getPaseoClient, type PluginScreenProps } from "@getpaseo/plugin/client";
+import { getPaseoClient, useSettings, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { remoteScope, readRemoteHistorySession } from "./remote-sessions";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
@@ -27,9 +29,9 @@ import { BoardHosts } from "./hosts";
 import { OperationsPanel } from "./operations";
 import { Button, type Theme } from "./controls";
 import { Project } from "./project-kanban";
-import { SessionProgress } from "./session-progress";
+import { progressPreference, SessionProgress, type ProgressView } from "./session-progress";
 import { BoardLanguageSetting, useBoardLanguage } from "./language";
-import { projectCards, projectFilterNames, type Card, type Snapshot } from "./model";
+import { projectCards, projectFilterNames, historicalProjectLabel, sessionProgressLane, sessionReviewKey, sessionReviewTarget, type Card, type Snapshot } from "./model";
 
 type Actions = { sessionHostLabel?: string; coordinator?: string | null; onCoordinator?: (id: string | null) => void; changing?: boolean; onOpen?: (id: string) => void; onEdit: (id: string) => void };
 
@@ -38,6 +40,11 @@ export type BoardViewProps = Actions & {
   readiness?: BoardReadiness | null; snapshot: Snapshot | null; error: string | null; loading: boolean; updatedAt: Date | null;
   onRefresh: () => void; onProject?: (id: string, enabled: boolean) => void;
 };
+
+const reviewPreferences = defineSettings({
+  id: "session-review-acknowledgements", scope: "device", version: 1,
+  schema: z.object({ acknowledged: z.record(z.string(), z.string()).default({}) }),
+});
 
 export function BoardView({ snapshot, readiness, theme, layout, hostLabel, hostId, onOpenHostSession, error, loading, updatedAt, onRefresh, onProject, ...actions }: BoardViewProps) {
   const { t, language } = useBoardLanguage();
@@ -51,10 +58,11 @@ export function BoardView({ snapshot, readiness, theme, layout, hostLabel, hostI
   }, [snapshot?.trackedDecisions]);
   const [inlineReceipts, setInlineReceipts] = useState<InlineReceipt[]>([]);
   const completed = new Set(inlineReceipts.map(receipt => receipt.actionKey));
+  const pastProject = (id: string) => historicalProjectLabel(id, t);
   const names = new Map(snapshot?.projects.map(project => [project.id, project.title]));
   const displayed = new Map(projects.map(project => [project.id, project]));
   for (const pr of pullRequests?.items ?? []) for (const id of pr.projectIds) {
-    if (!displayed.has(id)) displayed.set(id, {id,title:names.get(id) ?? id,cards:[]});
+    if (!displayed.has(id)) displayed.set(id, {id,title:names.get(id) ?? pastProject(id),cards:[]});
   }
   function decisionsFor(inScope:(id:string|null)=>boolean) {
     const visibleRecords=records.filter(item=>inScope(item.projectId) && !completed.has(recordRowKey(item)));
@@ -70,8 +78,8 @@ export function BoardView({ snapshot, readiness, theme, layout, hostLabel, hostI
   const byProject=new Map<string|null,number>();
   const projectIds=new Set<string|null>(snapshot?.projects.filter(p=>p.selected).map(p=>p.id));
   for (const item of records) {
-    projectIds.add(item.projectId);
-    if (item.projectId && !displayed.has(item.projectId)) displayed.set(item.projectId,{id:item.projectId,title:names.get(item.projectId) ?? item.projectTitle ?? item.projectId,cards:[]});
+    if (item.projectId === null) projectIds.add(null);
+    if (item.projectId && !displayed.has(item.projectId)) displayed.set(item.projectId,{id:item.projectId,title:names.get(item.projectId) ?? (item.projectTitle?.trim() || pastProject(item.projectId)),cards:[]});
   }
   const history = snapshot?.replyHistory ?? [];
   useEffect(() => {
@@ -87,11 +95,8 @@ export function BoardView({ snapshot, readiness, theme, layout, hostLabel, hostI
       return next.some((receipt, index) => receipt !== previous[index]) ? next : previous;
     });
   }, [snapshot?.replyHistory, inlineReceipts.length]);
-  for (const entry of history) {
-    projectIds.add(entry.projectId);
-    if (entry.projectId && !displayed.has(entry.projectId)) displayed.set(entry.projectId,{id:entry.projectId,title:names.get(entry.projectId) ?? entry.projectId,cards:[]});
-  }
-  if (inlineReceipts.some(receipt => !receipt.hidden && receipt.projectIds.includes(null))) projectIds.add(null);
+  if (history.some(entry => entry.projectId === null) ||
+      inlineReceipts.some(receipt => !receipt.hidden && receipt.projectIds.includes(null))) projectIds.add(null);
   for (const id of projectIds) {
     const list=decisionsFor(projectId=>projectId===id);
     byProject.set(id,list.records.length+list.sessions.length+list.prs.length);
@@ -100,13 +105,12 @@ export function BoardView({ snapshot, readiness, theme, layout, hostLabel, hostI
   const filters=chosenProjects.filter(id=>byProject.has(id));
   const inFilter=(id:string|null)=>!filters.length || filters.includes(id);
   const visibleProjects = [...displayed.values()].filter(project => inFilter(project.id));
-  const showHostWide = byProject.has(null) && inFilter(null);
   const {records:filteredRecords,sessions:filteredSessions,prs:filteredPrs}=decisionsFor(inFilter);
   const filteredTotal=filteredRecords.length+filteredSessions.length+filteredPrs.length;
   const filteredHistory=history.filter(entry=>inFilter(entry.projectId));
   const [historyOpen,setHistoryOpen]=useState<boolean|null>(null);
   const filterNames = projectFilterNames(snapshot?.projects.filter(project => byProject.has(project.id)) ?? []);
-  const projectName=(id:string|null)=>filterNames.get(id ?? "") ?? displayed.get(id ?? "")?.title ?? id ?? t("공통","Host-wide");
+  const projectName=(id:string|null)=>filterNames.get(id ?? "") ?? displayed.get(id ?? "")?.title ?? (id ? pastProject(id) : t("공통","Host-wide"));
   function toggleFilter(id:string|null) {
     setChosenProjects(previous=>{
       const active=previous.filter(value=>byProject.has(value));
@@ -265,15 +269,50 @@ export function BoardView({ snapshot, readiness, theme, layout, hostLabel, hostI
     }
     activeRows.set(key, <DecisionEditingRow rowKey={key} position={position} onEditing={onEditing}>{content}</DecisionEditingRow>);
   });
-  const [activeTab, setActiveTab] = useState<"work" | "kanban">("work");
+  const [activeView, setActiveView] = useState<"work" | "overview" | ProgressView>("work");
+  const progressSettings = useSettings(progressPreference);
+  const [progressSaveFailed, setProgressSaveFailed] = useState(false);
+  const savedProgressView = progressSettings.status === "ready" ? progressSettings.values.mode : "projects";
+  const view = activeView === "overview" ? savedProgressView : activeView;
+  const reviewOnly = view === "review";
+
+  async function selectProgress(next: ProgressView) {
+    setActiveView(next);
+    if (next === "review" || progressSettings.saving || next === savedProgressView) return;
+    setProgressSaveFailed(false);
+    if (progressSettings.status !== "ready" || !await progressSettings.save({ mode: next }, progressSettings.revision)) {
+      setProgressSaveFailed(true);
+      await progressSettings.reload();
+    }
+  }
   const c = theme.colors;
   const pendingCount = filters.length ? filteredTotal : total;
-  const visibleCards = visibleProjects.flatMap(project => project.cards);
-  const runningCount = visibleCards.filter(card => card.lane === "running").length;
+  const reviewSettings = useSettings(reviewPreferences);
+  const [acknowledgementFailed, setAcknowledgementFailed] = useState(false);
+  const acknowledged = reviewSettings.status === "ready" ? reviewSettings.values.acknowledged : {};
+  const activeProjects = visibleProjects.map(project => ({
+    ...project,
+    cards: project.cards.filter(card => sessionProgressLane(hostId ?? "", card, acknowledged) !== "idle"),
+  }));
+  const visibleCards = activeProjects.flatMap(project => project.cards);
+  const progressProjects = activeProjects.map(project => ({
+    ...project,
+    cards: reviewOnly ? project.cards.filter(card => card.lane === "review") : project.cards,
+    records: reviewOnly ? [] : records.filter(item => item.projectId === project.id),
+    requests: reviewOnly ? [] : pullRequests?.items.filter(pr => pr.projectIds.includes(project.id)) ?? [],
+  })).filter(project => project.cards.length || project.records.length || project.requests.length);
+  const hostWideRecords = !reviewOnly && inFilter(null) ? records.filter(item => item.projectId === null) : [];
+  async function acknowledgeReview(card: Card) {
+    if (!hostId || reviewSettings.status !== "ready" || reviewSettings.saving) return;
+    setAcknowledgementFailed(false);
+    const target = sessionReviewTarget(hostId, card);
+    if (!await reviewSettings.save({ acknowledged: { ...acknowledged, [target]: sessionReviewKey(card) } }, reviewSettings.revision)) {
+      setAcknowledgementFailed(true);
+      await reviewSettings.reload();
+    }
+  }
+  const runningCount = visibleCards.filter(card => card.lane === "running").length + visiblePeers.reduce((count, peer) => count + peer.rows.length, 0);
   const reviewCount = visibleCards.filter(card => card.lane === "review").length;
-  const idleCount = visibleCards.filter(card => card.lane === "idle").length;
-  const historyCount = filteredHistory.length;
-  const kanbanTotal = visibleCards.length + historyCount;
   const decisionsSection = <>
       {!settings && !snapshot && !error && !!readiness?.decisionTitles?.length && <View style={{ gap: 6 }}>
         <Text accessibilityRole="header" style={{ color: c.foreground, fontSize: 17, fontWeight: "700" }}>{t("내 결정", "My decisions")}</Text>
@@ -287,7 +326,7 @@ export function BoardView({ snapshot, readiness, theme, layout, hostLabel, hostI
         {filters.length > 0 && !filteredTotal && total > 0 && !incomplete && <Text style={{color:c.foregroundMuted}}>{t("선택한 프로젝트에 결정할 일이 없습니다.","No decisions in the selected projects.")}</Text>}
         {pendingCount === 0 && !incomplete && <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10, paddingVertical: 10, paddingHorizontal: 14, borderRadius: 9, backgroundColor: "rgba(16, 185, 129, 0.08)", borderWidth: 1, borderColor: "rgba(16, 185, 129, 0.25)" }}>
           <Text style={{ color: c.statusSuccess, flex: 1, minWidth: 180 }}>{t("✓ 지금 결정할 일이 없습니다. 바로 새 작업을 맡기거나 세션 진행을 확인하세요.", "✓ No decisions are waiting. Assign new work or check session progress.")}</Text>
-          <Button theme={theme} label={t("세션 진행 보기 ›", "View progress ›")} onPress={() => setActiveTab("kanban")} />
+          <Button theme={theme} label={t("세션 현황 보기 ›", "View sessions ›")} onPress={() => setActiveView("overview")} />
         </View>}
         {mergeNotice && inFilter(mergeNotice.projectId) && snapshot.projects.some(p => p.selected && p.id === mergeNotice.projectId) && (mergeNotice.status === "merged" || mergeNotice.status === "already-merged" ||
           !readyPrs.some(pr => pr.repo + " #" + pr.number === mergeNotice.target)) && <MergeFeedback notice={mergeNotice} theme={theme} />}
@@ -319,23 +358,25 @@ export function BoardView({ snapshot, readiness, theme, layout, hostLabel, hostI
       {!settings && configured && snapshot && <View style={{ gap: 10 }}>
         <View accessibilityLabel={t("보드 상태 요약", "Board status summary")} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8, padding: 8, borderRadius: 9, backgroundColor: c.surface1, borderWidth: 1, borderColor: c.border }}>
           {[
-            { label: t(`내 결정 ${pendingCount}건`, `Decisions ${pendingCount}`), color: pendingCount > 0 ? c.statusDanger : c.statusSuccess, urgent: pendingCount > 0, tab: "work" as const },
-            { label: t(`진행 중 ${runningCount}`, `Running ${runningCount}`), color: "#3b82f6", urgent: false, tab: "kanban" as const },
-            { label: t(`확인 대기 ${reviewCount}`, `Review ${reviewCount}`), color: c.statusWarning, urgent: false, tab: "kanban" as const },
-            { label: t(`결정 후속 ${historyCount}`, `Follow-up ${historyCount}`), color: "#a855f7", urgent: false, tab: "kanban" as const },
-            { label: t(`대기 중 ${idleCount}`, `Idle ${idleCount}`), color: c.foregroundMuted, urgent: false, tab: "kanban" as const },
-          ].map((item, idx) => <Pressable key={idx} accessibilityRole="button" onPress={() => setActiveTab(item.tab)}
-            style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingVertical: 4, paddingHorizontal: 10, borderRadius: 999,
-              backgroundColor: item.urgent ? "rgba(239, 68, 68, 0.14)" : c.surface2,
-              borderWidth: 1, borderColor: item.urgent ? c.statusDanger : "transparent" }}>
-            <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: item.color }} />
-            <Text style={{ fontSize: 12, fontWeight: item.urgent ? "600" : "400", color: c.foreground }}>{item.label}</Text>
-          </Pressable>)}
+            { label: t(`내 결정 ${pendingCount}건`, `Decisions ${pendingCount}`), color: pendingCount > 0 ? c.statusDanger : c.statusSuccess, target: "work" as const },
+            { label: t(`진행 중 ${runningCount}`, `Running ${runningCount}`), color: "#3b82f6", target: "running" as const },
+            { label: t(`확인 대기 ${reviewCount}`, `Review ${reviewCount}`), color: c.statusWarning, target: "review" as const },
+          ].map(item => {
+            const selected = view === item.target;
+            return <Pressable key={item.target} accessibilityRole="button" accessibilityState={{ selected }}
+              onPress={() => setActiveView(item.target)}
+              style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingVertical: 4, paddingHorizontal: 10, borderRadius: 999,
+                backgroundColor: selected ? c.accent : c.surface2,
+                borderWidth: 1, borderColor: selected ? c.accent : "transparent" }}>
+              <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: selected ? c.accentForeground : item.color }} />
+              <Text style={{ fontSize: 12, fontWeight: selected ? "700" : "400", color: selected ? c.accentForeground : c.foreground }}>{item.label}</Text>
+            </Pressable>;
+          })}
         </View>
         <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8, paddingBottom: 8, borderBottomWidth: 1, borderBottomColor: c.border }}>
           <View style={{ flexDirection: "row", gap: 6 }}>
-            <Button theme={theme} label={t(`작업 · 결정 (${pendingCount})`, `Work · Decisions (${pendingCount})`)} selected={activeTab === "work"} onPress={() => setActiveTab("work")} />
-            <Button theme={theme} label={t(`세션 진행 (${kanbanTotal})`, `Session progress (${kanbanTotal})`)} selected={activeTab === "kanban"} onPress={() => setActiveTab("kanban")} />
+            <Button theme={theme} label={t(`작업 · 결정 (${pendingCount})`, `Work · Decisions (${pendingCount})`)} selected={view === "work"} onPress={() => setActiveView("work")} />
+            <Button theme={theme} label={t("세션 현황", "Session status")} selected={view !== "work"} onPress={() => setActiveView("overview")} />
           </View>
           {byProject.size > 0 && <View accessibilityLabel={t("프로젝트 필터","Project filters")} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
             <Button theme={theme} label={t(`전체 ${total}`,`All ${total}`)} selected={!filters.length} onPress={() => setChosenProjects([])} />
@@ -377,7 +418,7 @@ export function BoardView({ snapshot, readiness, theme, layout, hostLabel, hostI
           </>}
         </View>}
         {decisionsSection}
-      </> : <View style={{ gap: 20, display: activeTab === "work" ? "flex" : "none" }}>
+      </> : <View style={{ gap: 20, display: view === "work" ? "flex" : "none" }}>
         {decisionsSection}
         <View style={{ height: 1, backgroundColor: c.border }} />
         <OperationsPanel settings={false} theme={theme} coordinator={operationsReady ? coordinatorId ?? null : null} configured={operationsReady && !!configured}
@@ -386,14 +427,26 @@ export function BoardView({ snapshot, readiness, theme, layout, hostLabel, hostI
       </View>}
       {!settings && snapshot && !configured && !snapshot.projects.length && <Text style={{ color: c.foregroundMuted }}>{t("표시할 세션이 없습니다. 워크스페이스에서 세션을 시작하면 여기에 나타납니다.", "Start a session in a workspace to see it here.")}</Text>}
       </View>
-      {!settings && configured && snapshot && activeTab === "kanban" && <SessionProgress theme={theme} cards={visibleCards}
+      {!settings && configured && snapshot && view !== "work" && <SessionProgress theme={theme} cards={visibleCards}
+        reviewCount={reviewCount} view={view} onSelect={next => void selectProgress(next)}
+        saving={progressSettings.saving} saveFailed={progressSaveFailed}
         peers={visiblePeers} peersLoading={peersLoading} hostLabel={hostLabel} projectName={projectName} open={actions.onOpen} openRemote={onOpenHostSession}>
-        {!visibleProjects.length && !showHostWide && <Text style={{ color: c.foregroundMuted }}>{t("표시할 세션이 없습니다.", "No sessions to show.")}</Text>}
-        {showHostWide && <Project historyLinks={historyLinks} openRemote={onOpenHostSession} projectId="" title={t("공통","Host-wide")} cards={[]} requests={[]} history={history.filter(entry=>entry.projectId === null)}
-          records={records.filter(item=>item.projectId === null)} decisions={byProject.get(null) ?? 0} renderRecord={renderRecord} renderPull={renderPull}
+        {acknowledgementFailed && <Text accessibilityRole="alert" style={{ color: c.statusWarning }}>
+          {t("확인 상태를 저장하지 못했습니다. 다시 눌러 주세요.", "Could not save the acknowledgement. Try again.")}
+        </Text>}
+        {reviewOnly && !reviewCount && <Text style={{ color: c.foregroundMuted }}>
+          {t("확인할 세션이 없습니다.", "No sessions awaiting review.")}
+        </Text>}
+        {!reviewOnly && !progressProjects.length && !hostWideRecords.length && <Text style={{ color: c.foregroundMuted }}>{t("표시할 세션이 없습니다.", "No sessions to show.")}</Text>}
+        {hostWideRecords.length > 0 && <Project projectId="" title={t("공통","Host-wide")} cards={[]} requests={[]}
+          records={hostWideRecords} decisions={byProject.get(null) ?? 0} renderRecord={renderRecord} renderPull={renderPull}
           recordLinks={recordLinks} compact={layout.compact} theme={theme} {...actions} />}
-        {visibleProjects.map((p) => <Project historyLinks={historyLinks} openRemote={onOpenHostSession} projectId={p.id} history={history.filter(entry=>entry.projectId===p.id)} records={records.filter(r => r.projectId === p.id)} renderRecord={renderRecord} decisions={byProject.get(p.id) ?? 0} sessionHostLabel={hostLabel} renderPull={renderPull} recordLinks={recordLinks} requests={pullRequests?.items.filter(pr => pr.projectIds.includes(p.id)) ?? []} key={p.id} title={p.title} cards={p.cards} compact={layout.compact} theme={theme} {...actions} />)}
-        <RemoteRunning groups={visiblePeers} projects={snapshot.projects} open={onOpenHostSession} theme={theme} />
+        {progressProjects.map(p => <Project key={p.id} projectId={p.id} title={p.title}
+          cards={p.cards} records={p.records} requests={p.requests} decisions={byProject.get(p.id) ?? 0}
+          renderRecord={renderRecord} renderPull={renderPull} recordLinks={recordLinks} sessionHostLabel={hostLabel}
+          onAcknowledge={hostId ? acknowledgeReview : undefined} acknowledgementDisabled={reviewSettings.status !== "ready" || reviewSettings.saving}
+          compact={layout.compact} theme={theme} {...actions} />)}
+        {!reviewOnly && <RemoteRunning groups={visiblePeers} projects={snapshot.projects} open={onOpenHostSession} theme={theme} />}
       </SessionProgress>}
     </ScrollView>
   );

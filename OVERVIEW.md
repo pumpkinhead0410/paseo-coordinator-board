@@ -23,13 +23,15 @@ For a registry installation, preview a new reviewed release with `paseo plugin u
 
 Open the board from the sidebar and select the projects you want in your digest. To manage just one session from another project, open **Settings → Link a session from another project**. Search for the session, check its ID and source workspace, select a managed destination, then click **Link to this project**. The card appears once under its destination. The session keeps its original ID, workspace, files and conversation. **Unlink from project** removes the link. The card returns to its source project if that project is also managed.
 
-In **Session progress**, choose **All running** to see running sessions across the selected projects and visible hosts, ordered by recent activity. Each row shows its project and host and opens the corresponding session. Choose **By project** for the kanban layout. Your device remembers the last view.
+In **Session status**, choose **All running** to see running sessions across the selected projects and visible hosts, ordered by recent activity. Each row shows its project and host and opens the corresponding session. Choose **By project** for the kanban layout. Your device remembers the last view.
 
 In the desktop app and on the web, press **⌘+Enter** on Mac or **Ctrl+Enter** on Windows and Linux to send from the current request, reply or question field. **Enter** inserts a line break. Hover over the send button or focus it with Tab to see the shortcut for your device.
 
+**Session status → To review** or the **Review** badge shows sessions awaiting review. Read the request or error on the card and choose **Review in session** to open the conversation. **Mark as reviewed** clears that result from the review list on this device. A new result or review request can appear again.
+
 **My decisions** shows overdue and urgent items first, followed by work waiting for a response or permission. Other items are ordered by deadline. Within a priority, the oldest known wait comes first. A card stays in place while you compose a reply or review a merge. Questions and explanations preserve line breaks and render Markdown lists, links, and inline code.
 
-After sending an answer, choose **Open receiving session** on the collapsed card to check the conversation. Expand **Recent decision activity** below **My decisions** for the exact message, time and recipient. When available, the history also links to the session that asked the question. An answer saved only on the board can link to its original session without implying delivery. The project’s **Decision follow-up** column keeps the same record. Device-wide actions appear under **Host-wide**. A verified follow-up appears on the card, and the recipient chip opens the conversation.
+After sending an answer, choose **Open receiving session** on the collapsed card to check the conversation. Expand **Recent decision activity** below **My decisions** for the exact message, time and recipient. When available, the history also links to the session that asked the question. An answer saved only on the board can link to its original session without implying delivery. Device-wide actions also appear in **Recent decision activity**. A verified follow-up appears on the card, and the recipient chip opens the conversation.
 
 ## Work with a coordinator
 
